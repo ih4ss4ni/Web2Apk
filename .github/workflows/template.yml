@@ -1,0 +1,132 @@
+name: Build Template APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/template.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.11.1'
+      - name: Write source
+        run: |
+          mkdir -p tpl/app/src/main/java/io/w2a/template tpl/app/src/main/res/drawable-nodpi tpl/app/src/main/assets/www
+          cd tpl
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          echo "android.enableResourceOptimizations=false" > gradle.properties
+          cat > app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.10.1' }
+          android {
+              namespace 'io.w2a.template'
+              compileSdk 36
+              defaultConfig {
+                  applicationId 'io.w2a.template'
+                  minSdk 24
+                  targetSdk 36
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          X
+          cat > app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="W2A_APP_LABEL" android:icon="@drawable/ic_launcher"
+                  android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="false"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name="io.w2a.template.MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          X
+          cat > app/src/main/java/io/w2a/template/MainActivity.java <<'X'
+          package io.w2a.template;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import org.json.JSONObject;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private ValueCallback<Uri[]> files;
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  JSONObject cfg = new JSONObject();
+                  try (java.io.InputStream in = getAssets().open("config.json")) {
+                      java.util.Scanner sc = new java.util.Scanner(in, "UTF-8").useDelimiter("\\A");
+                      cfg = new JSONObject(sc.next());
+                  } catch (Exception e) { }
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.parseColor(cfg.optString("color", "#673AB7")));
+                  root.setOnApplyWindowInsetsListener((v, in) -> {
+                      if (android.os.Build.VERSION.SDK_INT >= 30) {
+                          android.graphics.Insets b = in.getInsets(android.view.WindowInsets.Type.systemBars()
+                                  | android.view.WindowInsets.Type.ime() | android.view.WindowInsets.Type.displayCutout());
+                          v.setPadding(b.left, b.top, b.right, b.bottom);
+                      }
+                      return in;
+                  });
+                  web = new WebView(this);
+                  root.addView(web);
+                  setContentView(root);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                          if (url.startsWith("http") || url.startsWith("file:")) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { }
+                          return true;
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (files != null) files.onReceiveValue(null);
+                          files = cb;
+                          try { startActivityForResult(p.createIntent(), 1); }
+                          catch (Exception e) { files = null; return false; }
+                          return true;
+                      }
+                  });
+                  web.loadUrl(cfg.optString("url", "file:///android_asset/www/index.html"));
+              }
+
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  if (files != null) files.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                  files = null;
+              }
+
+              @Override public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          X
+          echo '<h1>W2A</h1>' > app/src/main/assets/www/index.html
+          echo '{}' > app/src/main/assets/config.json
+          echo 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > app/src/main/res/drawable-nodpi/ic_launcher.png
+      - run: gradle -p tpl assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: template
+          path: tpl/app/build/outputs/apk/release/app-release-unsigned.apk
